@@ -1,0 +1,80 @@
+name: Build Whisker
+
+on:
+  push:
+    branches:
+      - CI
+      - main
+      - master
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      configuration:
+        description: Build configuration
+        type: choice
+        required: true
+        default: Release
+        options:
+          - Release
+          - Debug
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ inputs.configuration || 'Release' }}
+    runs-on: windows-2022
+
+    env:
+      CONFIGURATION: ${{ inputs.configuration || 'Release' }}
+      PLATFORM: Any CPU
+      TARGET_FRAMEWORK_VERSION: v4.8
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Build solution
+        shell: pwsh
+        run: |
+          msbuild Whisker.sln `
+            /restore `
+            /t:Build `
+            /m `
+            /p:Configuration="$env:CONFIGURATION" `
+            /p:Platform="$env:PLATFORM" `
+            /p:TargetFrameworkVersion="$env:TARGET_FRAMEWORK_VERSION"
+
+      - name: Verify executable
+        shell: pwsh
+        run: |
+          $exe = "Whisker\bin\$env:CONFIGURATION\Whisker.exe"
+          if (-not (Test-Path $exe)) {
+            throw "Expected build output was not found: $exe"
+          }
+          Get-Item $exe | Format-List FullName,Length,LastWriteTime
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Whisker-${{ env.CONFIGURATION }}
+          path: Whisker/bin/${{ env.CONFIGURATION }}/
+          if-no-files-found: error
+
+      - name: Create GitHub release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/CI' && env.CONFIGURATION == 'Release'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $shortSha = $env:GITHUB_SHA.Substring(0, 7)
+          $tag = "Whisker-$shortSha"
+          gh release create $tag `
+            "Whisker\bin\$env:CONFIGURATION\Whisker.exe" `
+            --title $tag `
+            --notes "Automated Release build from commit $env:GITHUB_SHA." `
+            --latest
